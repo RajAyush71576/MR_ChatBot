@@ -1,0 +1,12 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(grep -E \"node_modules|\\\\.env$|dev\\\\.db\")",
+      "Bash(curl -s \"https://graph.facebook.com/v23.0/debug_token?input_token=EAA7voLlJZBGUBSwoHNSCJqm8bFVoZAEA1zHlUaAh8E97ybDiJImmMZCUe00M92MtG1nQgZCnTyVs6frbTqSEUySXXZA67DhAzcJgXr9jok49nLEdZCnubVOBBFef0EhJIAEOAmFFhQNOEP6o3BWBeulgdnxjMYG55pUsc3ctVFpw5uoKGsTId18x20BaY7TkYLzs58sw7Fbkj2i0TO0SHZChJaSQYe5t3RacFZCaaqNsIU0qnUpzZARPBZAY8ZAA4lDeBwqhiKpqA37XXeA6065wN01&access_token=EAA7voLlJZBGUBSwoHNSCJqm8bFVoZAEA1zHlUaAh8E97ybDiJImmMZCUe00M92MtG1nQgZCnTyVs6frbTqSEUySXXZA67DhAzcJgXr9jok49nLEdZCnubVOBBFef0EhJIAEOAmFFhQNOEP6o3BWBeulgdnxjMYG55pUsc3ctVFpw5uoKGsTId18x20BaY7TkYLzs58sw7Fbkj2i0TO0SHZChJaSQYe5t3RacFZCaaqNsIU0qnUpzZARPBZAY8ZAA4lDeBwqhiKpqA37XXeA6065wN01\")",
+      "Bash(node *)",
+      "Bash(xargs grep -liE \"BOT_AUTO_REPLY|handleInbound\")",
+      "Bash(npm run *)",
+      "Bash(curl -s http://localhost:3000/ -o /dev/null -w \"%{http_code}\\\\n\")"
+    ]
+  }
+}

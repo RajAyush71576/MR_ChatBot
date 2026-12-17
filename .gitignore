@@ -39,3 +39,14 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+!.env.example
+
+# sqlite
+prisma/*.db
+prisma/*.db-journal
+
+# local tools
+tools/
+
+# uploaded files (visiting cards, etc. — PII, never commit)
+/uploads/

@@ -1,0 +1,371 @@
+// MR Bot - Phase 0: MR registry + full conversation / activity log.
+// SQLite for local development. To move to Postgres, change `provider`
+// and DATABASE_URL, then run `npx prisma migrate dev`.
+// Enum-like fields are plain strings (SQLite has no enums); allowed
+// values live in src/lib/constants.ts.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+/// A Medical Representative. Phone is the identity key: every WhatsApp
+/// message is matched to an MR by the number it came from.
+model MR {
+  id              String   @id @default(cuid())
+  /// Digits only, with country code, e.g. 919876543210
+  phone           String   @unique
+  name            String?
+  company         String?
+  /// Extracted from the visiting card, confirmed by the MR
+  companyAddress  String?
+  email           String?
+  /// MR's employee / staff ID at their company or hospital
+  employeeId      String?
+  territory       String?
+  designation     String?
+  /// Extracted from the visiting card, confirmed by the MR
+  division        String?
+  altContactPhone String?
+  altContactEmail String?
+  notes           String?
+  isActive        Boolean  @default(true)
+  /// MANUAL (added from dashboard/API) or BOT (auto-created on first message)
+  source          String   @default("MANUAL")
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  conversations Conversation[]
+  events        ActivityEvent[]
+  requests      VisitRequest[]
+  visitingCards VisitingCard[]
+}
+
+/// A visiting-card photo an MR submitted, and what OCR made of it. An MR may
+/// submit more than one over time; the latest confirmed fields are promoted
+/// onto MR, this row keeps the history and the raw extraction.
+model VisitingCard {
+  id                String   @id @default(cuid())
+  mrId              String
+  mr                MR       @relation(fields: [mrId], references: [id], onDelete: Cascade)
+  /// Relative path under the gitignored uploads/ directory
+  imageUrl          String
+  rawText           String?
+  extractedCompany  String?
+  extractedAddress  String?
+  extractedDivision String?
+  extractedAltPhone String?
+  extractedAltEmail String?
+  /// Anything else OCR found, as JSON text
+  extractedOther    String?
+  /// NEEDS_REVIEW | AUTO_ACCEPTED
+  extractionStatus  String   @default("NEEDS_REVIEW")
+  submittedAt       DateTime @default(now())
+  createdAt         DateTime @default(now())
+
+  @@index([mrId])
+}
+
+/// One chat session with an MR, from first message to end.
+model Conversation {
+  id            String    @id @default(cuid())
+  mrId          String
+  mr            MR        @relation(fields: [mrId], references: [id], onDelete: Cascade)
+  channel       String    @default("WHATSAPP")
+  /// OPEN | CLOSED
+  status        String    @default("OPEN")
+  startedAt     DateTime  @default(now())
+  lastMessageAt DateTime  @default(now())
+  endedAt       DateTime?
+  /// COMPLETED | IDLE_TIMEOUT | MANUAL | SHORT_NOTICE | REJECTED | ESCALATED | CANCELLED | ERROR
+  endReason     String?
+  endNote       String?
+  /// Visit request this conversation produced (e.g. REQ-2026-0142), filled in later phases
+  requestRef    String?
+  messageCount  Int       @default(0)
+
+  messages Message[]
+  events   ActivityEvent[]
+
+  @@index([mrId, status])
+  @@index([startedAt])
+}
+
+/// Every single message in or out, in order.
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  /// IN (to the bot) | OUT (from the bot)
+  direction      String
+  /// REP | BOT | COORDINATOR | DOCTOR | SYSTEM
+  actor          String
+  /// TEXT | INTERACTIVE | TEMPLATE | IMAGE | DOCUMENT | LOCATION | OTHER
+  type           String       @default("TEXT")
+  body           String
+  fromNumber     String?
+  toNumber       String?
+  /// WhatsApp message id (wamid...), used to de-duplicate webhook retries
+  waMessageId    String?      @unique
+  /// SENT | DELIVERED | READ | FAILED (outbound delivery status)
+  deliveryStatus String?
+  /// Raw payload / button ids / anything extra, as JSON text
+  metadata       String?
+  createdAt      DateTime     @default(now())
+
+  @@index([conversationId, createdAt])
+}
+
+/// Audit trail: one row per event (section 2.3 of the design doc).
+model ActivityEvent {
+  id             String        @id @default(cuid())
+  createdAt      DateTime      @default(now())
+  mrId           String?
+  mr             MR?           @relation(fields: [mrId], references: [id], onDelete: SetNull)
+  conversationId String?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id], onDelete: SetNull)
+  requestRef     String?
+  /// REP | COORDINATOR | BOT | ADMIN | SYSTEM
+  actor          String
+  /// see EVENT_TYPES in src/lib/constants.ts
+  eventType      String
+  oldState       String?
+  newState       String?
+  note           String?
+  metadata       String?
+
+  @@index([createdAt])
+  @@index([mrId])
+  @@index([conversationId])
+  @@index([eventType])
+}
+
+/// A doctor at the hospital. Kept as the PC's own optional manual
+/// bookkeeping aid (section: appointment options are freeform, not FK'd
+/// here) — phone (optional) receives the FYI message once an appointment
+/// naming this doctor is confirmed.
+model Doctor {
+  id         String   @id @default(cuid())
+  name       String
+  department String?
+  /// Digits only, with country code. Optional: FYI messages are skipped without it.
+  phone      String?
+  isActive   Boolean  @default(true)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  slots Slot[]
+}
+
+/// The PC's own optional slot-sheet bookkeeping. Not referenced by
+/// AppointmentOption — the PC may consult it while curating options, but
+/// options are freeform text (doctor availability is managed manually).
+model Slot {
+  id          String   @id @default(cuid())
+  doctorId    String
+  doctor      Doctor   @relation(fields: [doctorId], references: [id], onDelete: Cascade)
+  startAt     DateTime
+  durationMin Int      @default(30)
+  capacity    Int      @default(1)
+  booked      Int      @default(0)
+  createdAt   DateTime @default(now())
+
+  @@unique([doctorId, startAt])
+  @@index([startAt])
+}
+
+/// Purchase Coordinators (and deputies). Identified by phone.
+model Staff {
+  id        String   @id @default(cuid())
+  name      String
+  /// Digits only, with country code
+  phone     String   @unique
+  /// COORDINATOR
+  role      String
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  messages StaffMessage[]
+}
+
+/// A visit request: MR's purpose + doctor preference, through PC curating
+/// options, to an MR selection awaiting PC approval. Request progress only —
+/// appointment progress lives on Appointment, follow-up progress on FollowUp,
+/// so none of the three get conflated into one field.
+model VisitRequest {
+  id                   String    @id @default(cuid())
+  /// REQ-2026-0142
+  ref                  String    @unique
+  mrId                 String
+  mr                   MR        @relation(fields: [mrId], references: [id], onDelete: Cascade)
+  /// Conversation the request was made in
+  conversationId       String?
+  purpose              String?
+  /// DOCTOR | SPECIFIC_PERSON — who the MR asked to meet; null until chosen
+  requestedPersonType  String?
+  /// NAMED | ANY | NONE — whether, and how, the MR expressed a doctor preference
+  doctorPreferenceMode String?
+  /// Free text if NAMED
+  doctorPreferenceName String?
+  /// see REQUEST_STATUSES in src/lib/constants.ts
+  requestStatus        String    @default("DRAFT")
+  submittedAt          DateTime?
+  /// Set when the request first reaches the PC — anchors the 4h/24h wall-clock timers
+  pcNotifiedAt         DateTime?
+  reminderSentAt       DateTime?
+  escalatedAt          DateTime?
+  /// Why a CLOSED/CANCELLED request ended pre-confirmation (reason text lives on the ActivityEvent note)
+  closeReason          String?
+  /// Whether the MR has already used their one-time "Modify Visit Slot" option on a proposed appointment
+  modifyUsed           Boolean   @default(false)
+  createdAt            DateTime  @default(now())
+  updatedAt            DateTime  @updatedAt
+
+  options     AppointmentOption[]
+  appointment Appointment?
+
+  @@index([requestStatus])
+  @@index([mrId, requestStatus])
+}
+
+/// A candidate appointment the PC curated for a request (or offered for a
+/// reschedule round). Freeform — no FK to Doctor/Slot — because the PC
+/// manages availability manually; see DATABASE_DESIGN.md's reasoning.
+model AppointmentOption {
+  id                  String             @id @default(cuid())
+  visitRequestId      String
+  visitRequest        VisitRequest       @relation(fields: [visitRequestId], references: [id], onDelete: Cascade)
+  /// Non-null only for options offered during a reschedule round
+  rescheduleRequestId String?
+  rescheduleRequest   RescheduleRequest? @relation(fields: [rescheduleRequestId], references: [id], onDelete: SetNull)
+  doctorName          String
+  location            String?
+  instructions        String?
+  scheduledAt         DateTime
+  offeredAt           DateTime           @default(now())
+  offeredBy           String?
+  /// True once the PC has explicitly agreed to this exact date/time via the modify-slot flow —
+  /// the MR confirming it then skips the usual PC-approval round.
+  preApproved         Boolean            @default(false)
+
+  selectedFor Appointment[] @relation("SelectedOption")
+  pendingFor  Appointment[] @relation("PendingOption")
+
+  @@index([visitRequestId])
+  @@index([rescheduleRequestId])
+}
+
+/// The MR's selected option, once it exists: pending PC approval, then
+/// confirmed. One per VisitRequest — reused (not recreated) across reschedule
+/// rounds, so a reschedule-under-review keeps this row CONFIRMED (serving the
+/// original appointment) until the PC actually decides.
+model Appointment {
+  id                String             @id @default(cuid())
+  visitRequestId    String             @unique
+  visitRequest      VisitRequest       @relation(fields: [visitRequestId], references: [id], onDelete: Cascade)
+  /// The option currently CONFIRMED and in effect (null until first approval)
+  selectedOptionId  String?
+  selectedOption    AppointmentOption? @relation("SelectedOption", fields: [selectedOptionId], references: [id], onDelete: SetNull)
+  /// The MR's latest pick awaiting PC approval — kept separate from
+  /// selectedOptionId so a reschedule-under-review doesn't disturb the
+  /// option that's still actually confirmed
+  pendingOptionId   String?
+  pendingOption     AppointmentOption? @relation("PendingOption", fields: [pendingOptionId], references: [id], onDelete: SetNull)
+  pendingSelectedAt DateTime?
+  /// see APPOINTMENT_STATUSES in src/lib/constants.ts
+  appointmentStatus String             @default("SELECTED_PENDING_APPROVAL")
+  pcApprovedAt      DateTime?
+  pcApprovedBy      String?
+  /// Nullable columns, not a separate table: a terminal, once-only event
+  cancelReason      String?
+  cancelledBy       String?
+  cancelledAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  rescheduleRequests RescheduleRequest[]
+  followUp           FollowUp?
+  feedback           Feedback?
+
+  @@index([appointmentStatus])
+}
+
+/// A reschedule round. While PENDING_REVIEW, the owning Appointment stays
+/// CONFIRMED (active) — only a REJECTED resolution cancels it.
+model RescheduleRequest {
+  id            String      @id @default(cuid())
+  appointmentId String
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  reason        String
+  /// PENDING_REVIEW | APPROVED | REJECTED
+  status        String      @default("PENDING_REVIEW")
+  requestedAt   DateTime    @default(now())
+  resolvedAt    DateTime?
+  resolvedBy    String?
+
+  options AppointmentOption[]
+
+  @@index([appointmentId])
+  @@index([status])
+}
+
+/// Post-visit question and its outcome. Separate from appointmentStatus so
+/// "confirmed" and "did the meeting happen" don't share one field.
+model FollowUp {
+  id                 String      @id @default(cuid())
+  appointmentId      String      @unique
+  appointment        Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  /// see FOLLOWUP_STATUSES in src/lib/constants.ts
+  followUpStatus     String      @default("PENDING")
+  questionSentAt     DateTime?
+  answeredAt         DateTime?
+  notCompletedReason String?
+  createdAt          DateTime    @default(now())
+
+  @@index([followUpStatus])
+}
+
+/// Free-text feedback after a completed meeting.
+model Feedback {
+  id            String      @id @default(cuid())
+  appointmentId String      @unique
+  appointment   Appointment @relation(fields: [appointmentId], references: [id], onDelete: Cascade)
+  submittedAt   DateTime    @default(now())
+  text          String
+}
+
+/// Messages exchanged with staff and doctors (rep messages live in Message).
+model StaffMessage {
+  id             String   @id @default(cuid())
+  staffId        String?
+  staff          Staff?   @relation(fields: [staffId], references: [id], onDelete: SetNull)
+  phone          String
+  /// IN | OUT
+  direction      String
+  /// COORDINATOR | DOCTOR
+  actor          String
+  type           String   @default("TEXT")
+  body           String
+  requestRef     String?
+  waMessageId    String?  @unique
+  deliveryStatus String?
+  metadata       String?
+  createdAt      DateTime @default(now())
+
+  @@index([requestRef])
+  @@index([createdAt])
+}
+
+/// Which question the bot is waiting on for a phone number.
+model ChatState {
+  phone     String   @id
+  step      String
+  /// JSON
+  data      String?
+  updatedAt DateTime @updatedAt
+}
